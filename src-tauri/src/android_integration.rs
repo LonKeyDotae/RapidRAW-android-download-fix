@@ -10,6 +10,8 @@ use std::fs;
 use std::path::PathBuf;
 #[cfg(target_os = "android")]
 static INIT_NDK_CONTEXT: std::sync::Once = std::sync::Once::new();
+#[cfg(target_os = "android")]
+static INIT_RUSTLS_VERIFIER: std::sync::Once = std::sync::Once::new();
 
 #[cfg(target_os = "android")]
 pub fn initialize_android(window: &tauri::WebviewWindow) {
@@ -24,8 +26,58 @@ pub fn initialize_android(window: &tauri::WebviewWindow) {
                     log::info!("Successfully initialized ndk-context on Android.");
                 });
             }
+
+            // rustls-platform-verifier must be initialized with a JNI env and the app
+            // Context before any TLS handshake, otherwise every HTTPS request panics
+            // inside the verifier ("Expect rustls-platform-verifier to be initialized").
+            // This is what enables model downloads and the update check to work on Android.
+            INIT_RUSTLS_VERIFIER.call_once(|| {
+                initialize_rustls_platform_verifier(env, context);
+            });
         });
     });
+}
+
+// Hand the JVM env and Context to rustls-platform-verifier so it can use Android's
+// certificate verifier for TLS validation.
+//
+// wry hands us `jni` 0.21 handles, while `rustls-platform-verifier` is built against
+// `jni` 0.22 (re-exported here as `rustls_jni`). The two crates have incompatible Rust
+// types, so we bridge them through the raw JNI pointers, which share a stable ABI, and
+// rebuild the 0.22 handles on the other side.
+#[cfg(target_os = "android")]
+fn initialize_rustls_platform_verifier(env: &mut JNIEnv<'_>, context: &JObject<'_>) {
+    use rustls_jni::objects::JObject as RustlsJObject;
+    use rustls_jni::{sys as rustls_sys, EnvUnowned, Outcome};
+
+    let raw_env = env.get_raw() as *mut rustls_sys::JNIEnv;
+    let raw_context = context.as_raw() as rustls_sys::jobject;
+
+    if raw_env.is_null() {
+        log::error!("Cannot initialize rustls-platform-verifier: null JNIEnv pointer.");
+        return;
+    }
+
+    // SAFETY: `raw_env` points to a valid JNI attachment for the current (webview) thread,
+    // and we only use it within `with_env`, which does not outlive this JNI stack frame.
+    let mut unowned = unsafe { EnvUnowned::from_raw(raw_env) };
+    let outcome = unowned.with_env(|env| {
+        // SAFETY: `raw_context` is the app Context local reference supplied by wry for this frame.
+        let context = unsafe { RustlsJObject::from_raw(env, raw_context) };
+        rustls_platform_verifier::android::init_with_env(env, context)
+    });
+
+    match outcome.into_outcome() {
+        Outcome::Ok(()) => {
+            log::info!("Successfully initialized rustls-platform-verifier on Android.");
+        }
+        Outcome::Err(err) => {
+            log::error!("Failed to initialize rustls-platform-verifier: {err:?}");
+        }
+        Outcome::Panic(_) => {
+            log::error!("Panic while initializing rustls-platform-verifier.");
+        }
+    }
 }
 
 pub fn is_android_content_uri(path: &str) -> bool {

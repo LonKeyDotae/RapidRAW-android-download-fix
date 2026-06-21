@@ -76,11 +76,43 @@ rust {
     rootDirRel = "../../../"
 }
 
+// `rustls-platform-verifier` ships a Kotlin/JNI component (CertificateVerifier) that the
+// Rust crate calls into for TLS validation. It isn't published on Maven Central, so we point
+// Gradle at the local Maven repository bundled inside the `rustls-platform-verifier-android`
+// crate, located on disk via `cargo metadata`.
+repositories {
+    maven {
+        url = uri(rustlsPlatformVerifierMavenRepo())
+        metadataSources { artifact() }
+    }
+}
+
+fun rustlsPlatformVerifierMavenRepo(): java.io.File {
+    val metadataJson = providers.exec {
+        workingDir = file("../../../")
+        commandLine(
+            "cargo", "metadata", "--format-version", "1",
+            "--filter-platform", "aarch64-linux-android",
+            "--manifest-path", "Cargo.toml"
+        )
+    }.standardOutput.asText.get()
+
+    val manifestPath = (groovy.json.JsonSlurper().parseText(metadataJson) as Map<*, *>)
+        .let { it["packages"] as List<*> }
+        .map { it as Map<*, *> }
+        .first { it["name"] == "rustls-platform-verifier-android" }["manifest_path"] as String
+
+    return java.io.File(java.io.File(manifestPath).parentFile, "maven")
+}
+
 dependencies {
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("com.google.android.material:material:1.12.0")
+    // Kotlin component backing `rustls-platform-verifier`; cargo keeps it in sync with the
+    // Rust crate, so we always resolve the latest published release.
+    implementation("rustls:rustls-platform-verifier:latest.release")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")
