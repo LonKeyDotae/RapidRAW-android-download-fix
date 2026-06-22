@@ -19,3 +19,7 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# rustls-platform-verifier calls its Kotlin certificate verifier over JNI. Proguard can't
+# see that usage, so keep the component to avoid it being stripped as dead code in release.
+-keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }

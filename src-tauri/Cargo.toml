@@ -80,6 +80,10 @@ ndk-context = "0.1"
 jni = "0.21"
 reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "rustls"] }
 include_dir = "0.7.4"
+rustls-platform-verifier = "0.7.0"
+# `rustls-platform-verifier` exposes its Android init via `jni` 0.22 types, but wry
+# uses `jni` 0.21. Bring in 0.22 under an alias so we can rebuild the handles it needs.
+rustls_jni = { package = "jni", version = "0.22" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18.2"
